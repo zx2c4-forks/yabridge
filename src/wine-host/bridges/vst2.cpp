@@ -16,6 +16,7 @@
 
 #include "vst2.h"
 
+#include <cstring>
 #include <iostream>
 #include <set>
 
@@ -395,6 +396,32 @@ void Vst2Bridge::run() {
     sockets_.host_plugin_dispatch_.receive_events(
         std::nullopt,
         [&](Vst2Event& event, bool /*on_main_thread*/) -> Vst2EventResult {
+            if (is_reaper_instance_name(event.opcode, event.index,
+                                        event.value) &&
+                std::holds_alternative<WantsString>(event.payload)) {
+                const auto get_name = [&] {
+                    const char* name = nullptr;
+                    Vst2EventResult reply{
+                        .return_value =
+                            dispatch_wrapper(plugin_, event.opcode, event.index,
+                                             event.value, &name, event.option),
+                        .payload = nullptr,
+                        .value_payload = std::nullopt};
+                    if (reply.return_value == reaper_instance_name_supported &&
+                        name) {
+                        const size_t size =
+                            strnlen(name, binary_buffer_size + 1);
+                        if (size <= binary_buffer_size) {
+                            reply.payload = ChunkData{{name, name + size}};
+                        } else {
+                            reply.return_value = 0;
+                        }
+                    }
+                    return reply;
+                };
+                return main_context_.run_in_context(get_name, true).get();
+            }
+
             if (event.opcode == effProcessEvents) {
                 // For 99% of the plugins we can just call
                 // `effProcessReplacing()` and be done with it, but a select few
